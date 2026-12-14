@@ -10,8 +10,12 @@ import threading
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
-os.environ.setdefault("CBGRAM_NRE_THREADS", "20")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "20")  # the bridge must serve as many jobs as threads (default 8)
+# Every N_m3u8DL-RE thread is one bridge job, and every job opens at least ONE Telegram connection, so threads =
+# connections. Telegram resets a client that opens many at once ("Connection reset by peer"), so keep this small
+# and let the requests in flight per connection (CBGRAM_DL_ADAPTIVE) cover the long round trip instead.
+os.environ.setdefault("CBGRAM_NRE_THREADS", "8")
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "8")   # same number as the threads
+os.environ.setdefault("CBGRAM_DL_ADAPTIVE", "1")         # far DC (RTT > 90 ms): more requests in flight per connection
 
 from pyrogram import Client, core_transfer, downloader_binary, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
@@ -132,10 +136,13 @@ async def threads_cmd(client, msg):
         return await msg.reply_text("Use /threads 1 to 64")
     nre_bridge.THREADS = n
     note = ""
+    if n > 12:
+        note = (f"\n\nWarning: every thread opens its own Telegram connection, so {n} threads means {n} connections. "
+                "Above about 12 Telegram answers with 'Connection reset by peer' and the average gets worse.")
     try:
         cap = core_transfer.cbcrypto.bridge_jobs()[1]
         if n > cap:
-            note = (f"\n\nWarning: the bridge runs {cap} jobs at once, so {n - cap} of the {n} threads get 503 "
+            note += (f"\n\nWarning: the bridge runs {cap} jobs at once, so {n - cap} of the {n} threads get 503 "
                     f"and wait. Restart the bot with CBCRYPTO_BRIDGE_MAX_JOBS={n} (about 12 MiB RAM per job).")
     except Exception:
         pass
