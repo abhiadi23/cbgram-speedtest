@@ -1,0 +1,3 @@
+# cbgram (your dev branch) and its Rust core
+cbcrypto @ git+https://github.com/abhiadi23/cbcrypto
+cbgram @ git+https://github.com/abhiadi23/cbgram.git@dev
