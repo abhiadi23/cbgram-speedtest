@@ -10,8 +10,8 @@ import shutil
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
-os.environ.setdefault("CBGRAM_NRE_THREADS", "35")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "45")  # the bridge must serve as many jobs as threads (default 8)
+os.environ.setdefault("CBGRAM_NRE_THREADS", "60")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "50")  # the bridge must serve as many jobs as threads (default 8)
 
 from pyrogram import Client, core_transfer, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
