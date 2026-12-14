@@ -6,14 +6,14 @@ compare the same file through N_m3u8DL-RE (the bridge) and through the plain Rus
 import asyncio
 import logging
 import os
-import shutil
+import threading
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
 os.environ.setdefault("CBGRAM_NRE_THREADS", "35")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "40")  # the bridge must serve as many jobs as threads (default 8)
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "35")  # the bridge must serve as many jobs as threads (default 8)
 
-from pyrogram import Client, core_transfer, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
+from pyrogram import Client, core_transfer, downloader_binary, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -176,8 +176,17 @@ async def on_file(client, msg):
         await status.edit_text(f"Failed: {e!r}")
 
 
+def warm_up():
+    """Fetch N_m3u8DL-RE at boot, so the first file after a restart is not slowed by the download of the program
+    (Heroku wipes its disk on every restart, so it would otherwise be fetched again each time)."""
+    try:
+        path = asyncio.run(downloader_binary.ensure_binary())
+        logging.info("N_m3u8DL-RE ready: %s", path)
+    except Exception as e:
+        logging.warning("N_m3u8DL-RE warm-up failed (it will be fetched on first use): %r", e)
+
+
 if __name__ == "__main__":
     os.makedirs(DIR, exist_ok=True)
-    if shutil.which("N_m3u8DL-RE") is None:
-        logging.info("N_m3u8DL-RE not on PATH: cbgram will fetch it from your release on first use")
+    threading.Thread(target=warm_up, daemon=True).start()
     app.run()
