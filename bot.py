@@ -10,8 +10,10 @@ import shutil
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
+os.environ.setdefault("CBGRAM_NRE_THREADS", "20")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "20")  # the bridge must serve as many jobs as threads (default 8)
 
-from pyrogram import Client, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
+from pyrogram import Client, core_transfer, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -90,7 +92,7 @@ async def start(client, msg):
         "Send me a file and I will download it and show the speed.\n\n"
         "/mode nre - download through N_m3u8DL-RE (the bridge)\n"
         "/mode engine - download with the plain Rust engine\n"
-        "/threads N - pieces in flight for N_m3u8DL-RE (1-16)\n"
+        "/threads N - pieces in flight for N_m3u8DL-RE (1-64)\n"
         "/ab - reply to a file: download it both ways and compare\n"
         "/status - show current settings\n\n"
         f"Now: {route_name()}"
@@ -119,11 +121,19 @@ async def threads_cmd(client, msg):
         return
     try:
         n = int(msg.command[1])
-        assert 1 <= n <= 16
+        assert 1 <= n <= 64
     except Exception:
-        return await msg.reply_text("Use /threads 1 to 16")
+        return await msg.reply_text("Use /threads 1 to 64")
     nre_bridge.THREADS = n
-    await msg.reply_text(f"Route: {route_name()}")
+    note = ""
+    try:
+        cap = core_transfer.cbcrypto.bridge_jobs()[1]
+        if n > cap:
+            note = (f"\n\nWarning: the bridge runs {cap} jobs at once, so {n - cap} of the {n} threads get 503 "
+                    f"and wait. Restart the bot with CBCRYPTO_BRIDGE_MAX_JOBS={n} (about 12 MiB RAM per job).")
+    except Exception:
+        pass
+    await msg.reply_text(f"Route: {route_name()}{note}")
 
 
 @app.on_message(filters.command("ab"))
