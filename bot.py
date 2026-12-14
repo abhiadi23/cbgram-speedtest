@@ -10,8 +10,8 @@ import shutil
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
-os.environ.setdefault("CBGRAM_NRE_THREADS", "20")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "20")  # the bridge must serve as many jobs as threads (default 8)
+os.environ.setdefault("CBGRAM_NRE_THREADS", "35")      # N_m3u8DL-RE pieces in flight (cbgram default is 4)
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "45")  # the bridge must serve as many jobs as threads (default 8)
 
 from pyrogram import Client, core_transfer, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
@@ -43,16 +43,26 @@ def allowed(msg) -> bool:
 
 
 class Meter:
-    """Progress callback: edits one status message and records the speed."""
+    """Progress callback: edits one status message and records the speed.
 
-    def __init__(self, status, label):
-        self.status, self.label = status, label
+    It is a plain (sync) callable on purpose: cbgram runs a non-coroutine callback in a worker thread, so an
+    ``async def __call__`` was never awaited and the speed stayed at 0. Edits are handed back to the event loop.
+    """
+
+    def __init__(self, status, label, loop):
+        self.status, self.label, self.loop = status, label, loop
         self.t0 = time.perf_counter()
         self.last_t, self.last_b, self.last_edit = self.t0, 0, 0.0
         self.peak = 0.0
         self.speed = 0.0
 
-    async def __call__(self, current, total):
+    async def _edit(self, text):
+        try:
+            await self.status.edit_text(text)
+        except Exception:
+            pass
+
+    def __call__(self, current, total):
         now = time.perf_counter()
         if now - self.last_t >= 1.0:
             self.speed = (current - self.last_b) / (now - self.last_t) / MIB
@@ -60,18 +70,14 @@ class Meter:
             self.last_t, self.last_b = now, current
         if now - self.last_edit >= 3.0 and total:
             self.last_edit = now
-            try:
-                await self.status.edit_text(
-                    f"{self.label}\n{current / MIB:.0f} / {total / MIB:.0f} MiB "
-                    f"({current * 100 / total:.1f}%)\nSpeed: {self.speed:.1f} MiB/s"
-                )
-            except Exception:
-                pass
+            text = (f"{self.label}\n{current / MIB:.0f} / {total / MIB:.0f} MiB "
+                    f"({current * 100 / total:.1f}%)\nSpeed: {self.speed:.1f} MiB/s")
+            asyncio.run_coroutine_threadsafe(self._edit(text), self.loop)
 
 
 async def run_once(client, msg, status, label):
     """Download the file in ``msg`` once; return (path, size_bytes, seconds, peak MiB/s)."""
-    meter = Meter(status, label)
+    meter = Meter(status, label, asyncio.get_running_loop())
     t = time.perf_counter()
     path = await client.download_media(msg, file_name=f"{DIR}/", progress=meter)
     secs = time.perf_counter() - t
