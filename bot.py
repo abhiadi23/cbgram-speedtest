@@ -10,12 +10,15 @@ import threading
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
-# Every N_m3u8DL-RE thread is one bridge job, and every job opens at least ONE Telegram connection, so threads =
-# connections. Telegram resets a client that opens many at once ("Connection reset by peer"), so keep this small
-# and let the requests in flight per connection (CBGRAM_DL_ADAPTIVE) cover the long round trip instead.
-os.environ.setdefault("CBGRAM_NRE_THREADS", "8")
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "8")   # same number as the threads
-os.environ.setdefault("CBGRAM_DL_ADAPTIVE", "1")         # far DC (RTT > 90 ms): more requests in flight per connection
+# Telegram resets a client that opens more than about 4 connections ("Connection reset by peer"), and every
+# N_m3u8DL-RE thread is one bridge job with its own connection. So: few threads (= connections), and many chunk
+# requests in flight on each connection, which is what covers the long round trip to a far datacenter.
+os.environ.setdefault("CBGRAM_NRE_THREADS", "4")          # = Telegram connections
+os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "4")    # same number as the threads
+os.environ.setdefault("CBGRAM_BRIDGE_CONNS", "1")         # one connection per job
+os.environ.setdefault("CBGRAM_DL_WORKERS_BOT", "8")       # chunk requests in flight on each connection
+os.environ.setdefault("N_M3U8DL_RE_BLOCK_MIB", "8")       # block per ranged request: needs the fork patch (>= v0.1.1);
+                                                          # the old 2 MiB block leaves room for only 2 in flight
 
 from pyrogram import Client, core_transfer, downloader_binary, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
@@ -136,9 +139,11 @@ async def threads_cmd(client, msg):
         return await msg.reply_text("Use /threads 1 to 64")
     nre_bridge.THREADS = n
     note = ""
-    if n > 12:
+    if n > 16:
+        note = "\n\nN_m3u8DL-RE uses at most 16 threads for a plain file, so more than 16 changes nothing."
+    elif n > 4:
         note = (f"\n\nWarning: every thread opens its own Telegram connection, so {n} threads means {n} connections. "
-                "Above about 12 Telegram answers with 'Connection reset by peer' and the average gets worse.")
+                "Above about 4 Telegram may answer with 'Connection reset by peer'.")
     try:
         cap = core_transfer.cbcrypto.bridge_jobs()[1]
         if n > cap:
