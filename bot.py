@@ -2,6 +2,13 @@
 
 Send it any file: it downloads it with cbgram and tells you the speed. Switch the route with /mode to
 compare the same file through N_m3u8DL-RE (the bridge) and through the plain Rust engine.
+
+This bot sets no tuning of its own. It runs on cbgram's defaults:
+  - a download holds at most 4 Telegram connections, whatever the thread count is
+  - N_m3u8DL-RE runs 32 threads; they are plain HTTP requests to the local bridge, not Telegram connections
+  - requests in flight per connection and the segment size are worked out per file
+To change any of this, set the matching environment variable (for example on Heroku) instead of editing the bot:
+  CBGRAM_NRE_THREADS, CBCRYPTO_BRIDGE_MAX_JOBS, CBGRAM_DL_WORKERS_BOT, CBGRAM_NRE_SEGMENT_MIB
 """
 import asyncio
 import logging
@@ -10,15 +17,6 @@ import threading
 import time
 
 os.environ.setdefault("CBGRAM_LOGS", "all")  # shows the transfer stats line (reconnects, pace_end ...)
-# Telegram resets a client that opens more than about 4 connections ("Connection reset by peer"), and every
-# N_m3u8DL-RE thread is one bridge job with its own connection. So: few threads (= connections), and many chunk
-# requests in flight on each connection, which is what covers the long round trip to a far datacenter.
-os.environ.setdefault("CBGRAM_NRE_THREADS", "4")          # = Telegram connections
-os.environ.setdefault("CBCRYPTO_BRIDGE_MAX_JOBS", "4")    # same number as the threads
-os.environ.setdefault("CBGRAM_BRIDGE_CONNS", "1")         # one connection per job
-os.environ.setdefault("CBGRAM_DL_WORKERS_BOT", "8")       # chunk requests in flight on each connection
-os.environ.setdefault("N_M3U8DL_RE_BLOCK_MIB", "8")       # block per ranged request: needs the fork patch (>= v0.1.1);
-                                                          # the old 2 MiB block leaves room for only 2 in flight
 
 from pyrogram import Client, core_transfer, downloader_binary, filters, nre_bridge  # noqa: E402  (cbgram installs the `pyrogram` package)
 
@@ -39,6 +37,19 @@ def route_name() -> str:
     if nre_bridge.MIN_BYTES >= ENGINE_ONLY:
         return "Rust engine (no N_m3u8DL-RE)"
     return f"N_m3u8DL-RE bridge, {nre_bridge.THREADS} threads"
+
+
+def segment_text() -> str:
+    # SEGMENT is 0 unless CBGRAM_NRE_SEGMENT_MIB is set: then cbgram sizes it for each file
+    return f"{nre_bridge.SEGMENT // MIB} MiB" if nre_bridge.SEGMENT else "automatic, sized per file"
+
+
+def bridge_text() -> str:
+    try:
+        used, cap = core_transfer.cbcrypto.bridge_jobs()
+        return f"{used} of {cap} jobs busy"
+    except Exception:
+        return "not available (cbcrypto 0.8.0 or newer is needed)"
 
 
 def media_of(msg):
@@ -83,7 +94,7 @@ class Meter:
 
 
 async def run_once(client, msg, status, label):
-    """Download the file in ``msg`` once; return (path, size_bytes, seconds, peak MiB/s)."""
+    """Download the file in ``msg`` once; return (size_bytes, seconds, peak MiB/s)."""
     meter = Meter(status, label, asyncio.get_running_loop())
     t = time.perf_counter()
     path = await client.download_media(msg, file_name=f"{DIR}/", progress=meter)
@@ -105,7 +116,7 @@ async def start(client, msg):
         "Send me a file and I will download it and show the speed.\n\n"
         "/mode nre - download through N_m3u8DL-RE (the bridge)\n"
         "/mode engine - download with the plain Rust engine\n"
-        "/threads N - pieces in flight for N_m3u8DL-RE (1-64)\n"
+        "/threads N - N_m3u8DL-RE threads (1-64)\n"
         "/ab - reply to a file: download it both ways and compare\n"
         "/status - show current settings\n\n"
         f"Now: {route_name()}"
@@ -114,7 +125,12 @@ async def start(client, msg):
 
 @app.on_message(filters.command("status"))
 async def status_cmd(client, msg):
-    await msg.reply_text(f"Route: {route_name()}\nSegment: {nre_bridge.SEGMENT // MIB} MiB")
+    await msg.reply_text(
+        f"Route: {route_name()}\n"
+        f"Segment: {segment_text()}\n"
+        f"Bridge: {bridge_text()}\n"
+        f"Telegram connections per download: {core_transfer.DOWNLOAD_POOL}"
+    )
 
 
 @app.on_message(filters.command("mode"))
@@ -138,20 +154,11 @@ async def threads_cmd(client, msg):
     except Exception:
         return await msg.reply_text("Use /threads 1 to 64")
     nre_bridge.THREADS = n
-    note = ""
-    if n > 16:
-        note = "\n\nN_m3u8DL-RE uses at most 16 threads for a plain file, so more than 16 changes nothing."
-    elif n > 4:
-        note = (f"\n\nWarning: every thread opens its own Telegram connection, so {n} threads means {n} connections. "
-                "Above about 4 Telegram may answer with 'Connection reset by peer'.")
-    try:
-        cap = core_transfer.cbcrypto.bridge_jobs()[1]
-        if n > cap:
-            note += (f"\n\nWarning: the bridge runs {cap} jobs at once, so {n - cap} of the {n} threads get 503 "
-                    f"and wait. Restart the bot with CBCRYPTO_BRIDGE_MAX_JOBS={n} (about 12 MiB RAM per job).")
-    except Exception:
-        pass
-    await msg.reply_text(f"Route: {route_name()}{note}")
+    await msg.reply_text(
+        f"Route: {route_name()}\n\n"
+        f"These are N_m3u8DL-RE's HTTP threads. A download still uses at most "
+        f"{core_transfer.DOWNLOAD_POOL} Telegram connections; extra requests wait for a free one."
+    )
 
 
 @app.on_message(filters.command("ab"))
